@@ -1,0 +1,13 @@
+# Direct runtime dependencies, not a lockfile from the authors' environment.
+# Python 3.11 recommended; install PyTorch for your CPU/CUDA platform first.
+torch
+numpy
+opencv-python
+Pillow
+PyMuPDF
+huggingface-hub
+doclayout-yolo
+ultralytics
+openai
+jsonschema
+python-dotenv
