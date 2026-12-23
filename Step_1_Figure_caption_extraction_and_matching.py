@@ -36,8 +36,7 @@ import re
 import shutil
 from collections import defaultdict
 from pathlib import Path
-import os
-from release_config import PROJECT_ROOT
+from specextra_config import project_path
 from statistics import median
 from typing import Any, Iterable, Optional
 
@@ -58,7 +57,7 @@ except ImportError as exc:
 # Core configuration retained from the original implementation
 # =============================================================================
 
-MODEL_PATH = os.getenv("SPECEXTRA_LAYOUT_MODEL", "")
+MODEL_PATH = project_path("SPECEXTRA_LAYOUT_MODEL")
 
 AUTO_DOWNLOAD_MODEL = True
 
@@ -473,10 +472,6 @@ def resolve_model_path() -> Path:
             "MODEL_PATH 为空，并且 AUTO_DOWNLOAD_MODEL=False。\n"
             "请填写真实模型路径，或开启自动下载。"
         )
-
-    cached_model = MODEL_DOWNLOAD_DIR / HF_MODEL_FILENAME
-    if cached_model.is_file():
-        return cached_model
 
     try:
         from huggingface_hub import hf_hub_download

@@ -1,49 +1,29 @@
-# Secrets and local configuration
+# Credentials
 .env
 .env.*
 !.env.example
 *.pem
 *.key
-api_keys.json
-secrets.json
-config.local.*
-
-# Python / IDE / build artifacts
+# Python / tooling
 __pycache__/
 *.py[cod]
 .venv/
 venv/
 .pytest_cache/
+.mypy_cache/
 .coverage
-*.egg-info/
 build/
 dist/
+*.egg-info/
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
-
-# Local model checkpoints and download caches
-*.pt
-*.pth
-*.onnx
-*.safetensors
-*.ckpt
-.huggingface/
-.cache/
-
-# Source literature and generated data (may be copyrighted or confidential)
-*.pdf
-papers/
-inputs/
+# Local, generated outputs and unpublished input files
 outputs/
-output/
-results/
-logs/
-runs/
-temp/
-*.log
-*_SpecExtra13/
-_BATCH_RUNS/
-_TYPE_ANALYSIS/
-_PIPELINE_STATE.json
+datasets/private/
+logs/private/
+# Large checkpoint files: publish authorized weights separately (e.g. Zenodo).
+models/*.pt
+models/*.pth
+models/*.ckpt

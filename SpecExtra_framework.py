@@ -1,7 +1,6 @@
 """SpecExtra shared single-paper/batch framework with spectrum-specific adapters."""
-from pathlib import Path
 import os
-from release_config import PROJECT_ROOT
+from pathlib import Path
 import argparse
 import csv
 import json
@@ -12,35 +11,36 @@ import re
 import shutil
 import time
 from urllib.parse import urlsplit
+from specextra_config import project_path
 from spectrum_adapters import get_adapter
 from specextra_common import (require, ROOT_NAME, digest, VERSION, read_json,
                               write_json, LLM, TYPES, MANIFEST, FINAL, iter_spectra)
 
 # ======================= USER CONFIG =======================
-PDF_PATH = os.getenv("SPECEXTRA_PDF_PATH", "")
-PDF_DIR = os.getenv("SPECEXTRA_PDF_DIR", "")
-OUTPUT_ROOT = os.getenv("SPECEXTRA_OUTPUT_ROOT", str(PROJECT_ROOT / "outputs"))
+PDF_PATH = project_path("SPECEXTRA_PDF_PATH")
+PDF_DIR = project_path("SPECEXTRA_PDF_DIR")
+OUTPUT_ROOT = project_path("SPECEXTRA_OUTPUT_ROOT", "outputs")
 RECURSIVE = False
-TARGET_SPECTRUM_TYPES = ['PXRD'] # 可选多个已注册类型；ALL 要求13种均已实现适配器
-START_STEP = 0                 # 0=自动恢复；1..5=预处理；6..9=指定分析步骤
-OVERWRITE = False              # True=重跑所选类型的深度分析，不重跑公共预处理
-LAYOUT_MODEL_PATH = os.getenv("SPECEXTRA_LAYOUT_MODEL", "")
-FIGURE_CLASSIFIER_MODEL_PATH = os.getenv("SPECEXTRA_CLASSIFIER_MODEL", str(PROJECT_ROOT / "models" / "class.pt"))
-SPECTRA_SEGMENTATION_MODEL_PATH = os.getenv("SPECEXTRA_SEGMENTATION_MODEL", str(PROJECT_ROOT / "models" / "spectra_segmentation_best.pt"))
-# Step 3：阿里云百炼（云端多模态谱图分类）
-DASHSCOPE_API_KEY = os.getenv("DASHSCOPE_API_KEY", "")
-DASHSCOPE_BASE_URL = os.getenv("DASHSCOPE_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
-CLASSIFICATION_MODEL = os.getenv("SPECEXTRA_CLASSIFICATION_MODEL", "qwen3.8-flash")
-# Step 6–8：仍使用 MetaChat，不与百炼混用密钥。
-METACHAT_API_KEY = os.getenv("METACHAT_API_KEY", "")
-METACHAT_BASE_URL = os.getenv("METACHAT_BASE_URL", "https://llm-api.mmchat.xyz/v1")
-VISUAL_CHEMICAL_MODEL = os.getenv("SPECEXTRA_CHEMICAL_MODEL", "gpt-4o")
+TARGET_SPECTRUM_TYPES = ['PXRD'] # Select registered types; ALL requires all 13 adapters.
+START_STEP = 0                 # 0 = auto-resume; 1..5 = preprocessing; 6..9 = specified analysis step.
+OVERWRITE = False              # True = rerun deep analysis of selected types without rerunning shared preprocessing.
+LAYOUT_MODEL_PATH = project_path("SPECEXTRA_LAYOUT_MODEL")
+FIGURE_CLASSIFIER_MODEL_PATH = project_path("SPECEXTRA_CLASSIFIER_MODEL", "models/class.pt")
+SPECTRA_SEGMENTATION_MODEL_PATH = project_path("SPECEXTRA_SEGMENTATION_MODEL", "models/spectra_segmentation_best.pt")
+# Step 3: Alibaba Cloud DashScope (cloud multimodal spectrum classification).
+DASHSCOPE_API_KEY = os.environ.get('DASHSCOPE_API_KEY', '')
+DASHSCOPE_BASE_URL = os.getenv('DASHSCOPE_BASE_URL', 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+CLASSIFICATION_MODEL = os.getenv('SPECEXTRA_CLASSIFICATION_MODEL', 'qwen3.8-flash')
+# Steps 6–8 use MetaChat; do not mix keys with DashScope.
+METACHAT_API_KEY = os.environ.get('METACHAT_API_KEY', '')
+METACHAT_BASE_URL = os.getenv('METACHAT_BASE_URL', 'https://llm-api.mmchat.xyz/v1')
+VISUAL_CHEMICAL_MODEL = os.getenv('SPECEXTRA_ANALYSIS_MODEL', 'gpt-4o')
 ANALYSIS_MAX_TOKENS = 16000
 ANALYSIS_TIMEOUT = 180
-DEVICE = os.getenv("SPECEXTRA_DEVICE", "0")
+DEVICE = os.getenv('SPECEXTRA_DEVICE', '0')
 CONTEXT_CHARS = 500
-ALLOW_INFERRED_LIGANDS = False  # MS 专用旧参数；仅用于 MS 适配器
-# MetaChat 实际账户单价（元 / 100万 tokens），未知时保留 None，不虚构费用。
+ALLOW_INFERRED_LIGANDS = False  # Legacy MS-only parameter; used only by the MS adapter.
+# Actual MetaChat account pricing (CNY per million tokens); keep None if unknown, never fabricate costs.
 INPUT_PRICE_CNY_PER_MTOK = None
 OUTPUT_PRICE_CNY_PER_MTOK = None
 # ===========================================================
@@ -60,14 +60,14 @@ def select_types(values):
         values = [values]
     values = list(values)
     mapping = {norm(t): t for t in TYPES}
-    require(len(mapping) == len(TYPES), 'TYPES 规范化后有重名，无法可靠分类')
-    require(bool(values), '至少指定一种谱图类型')
+    require(len(mapping) == len(TYPES), 'Normalized TYPES contains duplicate names; reliable classification is not possible.')
+    require(bool(values), 'Specify at least one spectrum type.')
     if any(norm(v) == 'all' for v in values):
-        require(len(values) == 1, 'ALL 不应与其他类型混用')
+        require(len(values) == 1, 'ALL must not be combined with other spectrum types.')
         return list(TYPES)
     selected = []
     for value in values:
-        require(norm(value) in mapping, f'未知谱图类型 {value!r}；可选：{list(TYPES)}')
+        require(norm(value) in mapping, f'Unknown spectrum type {value!r}; available types: {list(TYPES)}')
         t = mapping[norm(value)]
         if t not in selected:
             selected.append(t)
@@ -75,20 +75,20 @@ def select_types(values):
 
 
 def type_dir_name(t):
-    # 防止特殊字符破坏 Windows 路径；规范化后的类型保持唯一。
+    # Prevent special characters from breaking Windows paths; normalized types remain unique.
     return norm(t).upper()
 
 
 def validate_api(key, url, model_name, provider):
-    require(bool(key and key.strip()), f'请填写 {provider}_API_KEY')
-    require(key.strip() not in ('填写重新生成的API_KEY', '填写你的百炼API_KEY', 'sk-xxx'),
-            f'请填写有效的 {provider} API Key')
+    require(bool(key and key.strip()), f'Set {provider}_API_KEY')
+    require(key.strip() not in ('\u586b\u5199\u91cd\u65b0\u751f\u6210\u7684API_KEY', '\u586b\u5199\u4f60\u7684\u767e\u70bcAPI_KEY', 'sk-xxx'),
+            f'Set a valid {provider} API Key')
     parsed = urlsplit((url or '').strip())
     require(parsed.scheme in ('http', 'https') and bool(parsed.netloc),
-            f'请填写有效的 {provider}_BASE_URL')
+            f'Set a valid {provider}_BASE_URL')
     require(not parsed.path.rstrip('/').endswith('/chat/completions'),
-            f'{provider}_BASE_URL 不应包含 /chat/completions')
-    require(bool(model_name and model_name.strip()), f'请填写 {provider} 模型名称')
+            f'{provider}_BASE_URL must not contain /chat/completions')
+    require(bool(model_name and model_name.strip()), f'Set {provider} model name')
 
 
 def validate_dashscope(key, url, model_name):
@@ -100,7 +100,7 @@ def validate_dashscope(key, url, model_name):
                         'dashscope-us.aliyuncs.com', 'cn-hongkong.dashscope.aliyuncs.com'} or host.endswith('.maas.aliyuncs.com')
     require(parsed.scheme == 'https' and official and not parsed.username and not parsed.password
             and not parsed.query and not parsed.fragment and parsed.path == '/compatible-mode/v1',
-            'DASHSCOPE_BASE_URL 必须是百炼官方 HTTPS OpenAI 兼容地址，以 /compatible-mode/v1 结尾')
+            'DASHSCOPE_BASE_URL must be the official DashScope HTTPS OpenAI-compatible endpoint ending in /compatible-mode/v1')
 
 
 def empty_manifest(spectra):
@@ -113,14 +113,14 @@ def empty_manifest(spectra):
 def preprocess(pdf, root, pdf_hash, *, start_step, layout_model,
                classifier_model, segmentation_model, dashscope_api_key,
                dashscope_base_url, classification_model, device, metrics=None):
-    """仅负责公共 Step 1-5；不根据 TARGET_SPECTRUM_TYPES 删除谱图。"""
+    'Run only shared Steps 1–5; never remove spectra according to TARGET_SPECTRUM_TYPES.'
     marker, spectra = root / STATE_NAME, root / ROOT_NAME
     metrics = metrics if metrics is not None else {}
     step_times = metrics.setdefault("post_classification_step_seconds", {})
     state = read_json(marker) if marker.is_file() else None
     if state is not None:
-        require(state['pdf_hash'] == pdf_hash, '恢复运行时 PDF 已改变')
-        require(state['schema_version'] == VERSION, '运行状态版本不兼容')
+        require(state['pdf_hash'] == pdf_hash, 'The PDF has changed since the previous run.')
+        require(state['schema_version'] == VERSION, 'Incompatible pipeline state version.')
     if state is not None:
         old_signature = state.get('classification_signature')
         new_signature = [dashscope_base_url.strip().rstrip('/'), classification_model.strip()]
@@ -128,36 +128,36 @@ def preprocess(pdf, root, pdf_hash, *, start_step, layout_model,
                 (state.get('completed_step', 0) >= 5 or
                  (start_step == 0 and state.get('completed_step', 0) >= 3) or
                  start_step >= 4)):
-            print('[WARNING] 已有分类结果将被复用；本篇不会重新调用新分类模型。'
-                  '如需使用 qwen3.8-flash 重新分类，请使用新的输出目录。')
+            print('[WARNING] Existing classification results will be reused; the new classification model will not be called for this paper. '
+                  'Use a new output directory to reclassify with qwen3.8-flash.')
     if state is not None and start_step == 0:
         if state.get('status') in ('NO_FIGURES', 'NO_TARGET_SPECTRA'):
-            # 兼容旧主程序的提前结束状态。
+            # Support early termination states from legacy main programs.
             if state.get('completed_step', 0) < 5:
                 if not (spectra / MANIFEST).is_file():
                     empty_manifest(spectra)
                 require(read_json(spectra / MANIFEST)['total'] == 0,
-                        '提前结束状态与谱图清单不一致')
+                        'Early termination state does not match the spectrum manifest.')
                 return state, False
     if state is not None and state.get('completed_step', 0) >= 5:
         require(start_step == 0 or start_step >= 6,
-                '公共预处理已经完成；若要重做 Step 1-5，请使用新的输出目录')
-        require((spectra / MANIFEST).is_file(), '公共谱图清单缺失，不能自动恢复')
-        print('[REUSE] Step 1-5 已完成，直接复用全部谱图')
+                'Shared preprocessing is already complete; use a new output directory to rerun Steps 1–5.')
+        require((spectra / MANIFEST).is_file(), 'The shared spectrum manifest is missing; automatic resume is unavailable.')
+        print('[REUSE] Steps 1–5 are complete; reusing all spectra.')
         return state, False
     if start_step >= 6:
-        require(False, 'Step 1-5 尚未完成，不能直接运行 Step 6-9')
+        require(False, 'Steps 1–5 are incomplete; Steps 6–9 cannot be run yet.')
     if start_step == 0:
         start_step = state.get('completed_step', 0) + 1 if state else 1
     if start_step == 1 and state is None:
         require(not root.exists() or (root.is_dir() and not any(root.iterdir())),
-                '输出目录非空但没有运行状态，请使用新目录')
+                'The output directory is not empty and has no pipeline state. Use a new directory.')
         root.mkdir(parents=True, exist_ok=True)
         state = {'schema_version': VERSION, 'pdf': str(pdf), 'pdf_hash': pdf_hash,
                  'completed_step': 0, 'steps': {}}
     else:
-        require(state is not None, '没有前置步骤的运行状态')
-        require(state['completed_step'] >= start_step - 1, '前置步骤尚未完成')
+        require(state is not None, 'No pipeline state exists for the prerequisite steps.')
+        require(state['completed_step'] >= start_step - 1, 'Prerequisite steps are incomplete.')
         state['completed_step'] = start_step - 1
         state['steps'] = {k: v for k, v in state['steps'].items() if int(k) < start_step}
     for field in ('failed_step', 'error_type', 'error'):
@@ -184,6 +184,12 @@ def preprocess(pdf, root, pdf_hash, *, start_step, layout_model,
             from Step_1_Figure_caption_extraction_and_matching import extract_figure_caption_pairs
             pairs = extract_figure_caption_pairs(pdf, root, model_path=layout_model or None,
                                                  clear_output=False)
+            # Read-only GUI provenance: preserve the actual page and crop metadata.
+            write_json(root / '_GUI_FIGURE_INDEX.json', {'figures': {
+                Path(pair['folder']).name: {k: pair.get(k) for k in
+                    ('figure_page', 'caption_page', 'figure_id', 'figure_bbox_pdf', 'match_type', 'match_score')}
+                for pair in pairs if isinstance(pair, dict) and pair.get('folder')
+            }})
             finish(1, {'figure_count': len(pairs)})
             if not pairs:
                 empty_manifest(spectra)
@@ -230,26 +236,32 @@ def preprocess(pdf, root, pdf_hash, *, start_step, layout_model,
         state.pop('wall_seconds', None)
         state.update(status='FAILED', failed_step=current, error_type=type(exc).__name__,
                      error=str(exc), post_classification_step_seconds_this_run=dict(step_times))
-        write_json(marker, state)
+        try:
+            write_json(marker, state)
+        except Exception as marker_error:
+            message = f'Could not record failed preprocessing state: {marker_error}'
+            print(f'[STATE_WRITE_FAILED] {message}', flush=True)
+            if hasattr(exc, 'add_note'):
+                exc.add_note(message)
         raise
 
 
 def spectrum_groups(spectra, manifest):
-    """从现有清单读取类型；使用真实 iter_spectra 定位目录，无法确认则报错。"""
+    'Read types from the existing manifest and locate actual directories with iter_spectra; raise an error if they cannot be verified.'
     mapping = {norm(t): t for t in TYPES}
     groups = {t: [] for t in TYPES}
     entries = list(iter_spectra(spectra))
-    require(len(entries) == manifest['total'] == len(manifest['spectra']), '谱图清单数量不一致')
+    require(len(entries) == manifest['total'] == len(manifest['spectra']), 'Spectrum manifest counts are inconsistent.')
     unmatched = list(manifest['spectra'])
     seen = set()
     for row, folder in entries:
-        require(isinstance(row, dict) and row in unmatched, 'iter_spectra 返回了未知清单条目')
+        require(isinstance(row, dict) and row in unmatched, 'iter_spectra returned an unknown manifest entry.')
         unmatched.remove(row)
         folder = Path(folder).resolve()
         require(folder.is_dir() and spectra.resolve() in folder.parents,
-                f'谱图目录缺失或不在公共谱图库内：{folder}')
+                f'Missing spectrum directory or directory outside the shared spectrum library: {folder}')
         rel = folder.relative_to(spectra.resolve())
-        require(rel not in seen, f'重复谱图目录：{rel}')
+        require(rel not in seen, f'Duplicate spectrum directory: {rel}')
         seen.add(rel)
         candidates = set()
         for key in ('type', 'spectrum_type', 'spectra_type', 'category', 'label', 'class',
@@ -258,21 +270,21 @@ def spectrum_groups(spectra, manifest):
             if isinstance(value, str) and norm(value) in mapping:
                 candidates.add(mapping[norm(value)])
         if not candidates:
-            # 兼容 MS/MS_001、UV_vis/UV_vis_001 等目录结构。
+            # Support layouts such as MS/MS_001 and UV_vis/UV_vis_001.
             for part in rel.parts:
                 part = re.sub(r'[_\- ]\d+$', '', part)
                 if norm(part) in mapping:
                     candidates.add(mapping[norm(part)])
-        require(len(candidates) == 1, f'无法唯一确认谱图类型：{rel}；请检查 MANIFEST 字段')
+        require(len(candidates) == 1, f'Unable to uniquely determine the spectrum type: {rel}; check the MANIFEST fields.')
         groups[candidates.pop()].append((row, rel))
     for t, rows in groups.items():
         expected = manifest['counts'].get(t, 0)
-        require(len(rows) == expected, f'{t} 清单数量不一致：实际 {len(rows)}，记录 {expected}')
+        require(len(rows) == expected, f'{t} manifest count mismatch: actual {len(rows)}, recorded {expected}')
     return groups
 
 
 def remap_paths(value, source, destination):
-    """保持相对路径；将清单中指向公共谱图库的绝对路径改到独立工作区。"""
+    'Preserve relative paths; relocate absolute manifest paths that point to the shared spectrum library into the independent workspace.'
     if isinstance(value, dict):
         return {k: remap_paths(v, source, destination) for k, v in value.items()}
     if isinstance(value, list):
@@ -289,19 +301,19 @@ def remap_paths(value, source, destination):
 
 
 def prepare_type_workspace(root, spectra, manifest, t, entries, pdf_hash, manifest_hash):
-    """公共清单永远不改写；每类谱图拥有独立清单及化学分析结果。"""
+    'Never rewrite the shared manifest; each spectrum type has a separate manifest and chemical analysis results.'
     work = root / ANALYSIS_DIR / type_dir_name(t)
     local = work / ROOT_NAME
     marker = work / STATE_NAME
     source_signature = [pdf_hash, manifest_hash, t]
     if marker.is_file():
         state = read_json(marker)
-        require(state['schema_version'] == VERSION, f'{t} 分析状态版本不兼容')
+        require(state['schema_version'] == VERSION, f'{t} has an incompatible analysis state version.')
         require(state['source_signature'] == source_signature,
-                f'{t} 的公共清单已改变，请备份该类型工作区后重新分析')
+                f'{t} shared manifest has changed. Back up the type workspace before reanalysis.')
     else:
         require(not work.exists() or (work.is_dir() and not any(work.iterdir())),
-                f'存在不完整的类型工作区：{work}；请备份或移走后重试')
+                f'Incomplete spectrum-type workspace: {work}; back it up or move it before retrying.')
         local.mkdir(parents=True, exist_ok=True)
         for _, rel in entries:
             dst = local / rel
@@ -316,17 +328,17 @@ def prepare_type_workspace(root, spectra, manifest, t, entries, pdf_hash, manife
                  'spectrum_type': t, 'completed_step': 5, 'steps': {},
                  'status': 'READY', 'force_refresh': True}
         write_json(marker, state)
-    # 防止未知清单格式、绝对路径等导致子模块越过类型工作区。
+    # Prevent unknown manifest formats or absolute paths from escaping the type workspace.
     filtered = read_json(local / MANIFEST)
     expected_paths = {(local / rel).resolve() for _, rel in entries}
     actual = list(iter_spectra(local))
-    require(filtered['total'] == len(entries) == len(actual), '类型工作区谱图数量异常')
+    require(filtered['total'] == len(entries) == len(actual), 'Unexpected spectrum count in the type workspace.')
     expected_rows = [remap_paths(row, spectra.resolve(), local.resolve()) for row, _ in entries]
-    require(filtered['spectra'] == expected_rows, '类型工作区清单内容异常')
+    require(filtered['spectra'] == expected_rows, 'Unexpected manifest contents in the type workspace.')
     require({Path(folder).resolve() for _, folder in actual} == expected_paths,
-            '类型工作区路径不匹配，已停止，未调用云端模型')
+            'Type workspace paths do not match. Processing stopped before any cloud model call.')
     require(filtered['counts'] == {name: len(entries) if name == t else 0 for name in TYPES},
-            '类型工作区类别计数异常')
+            'Unexpected type counts in the workspace.')
     return work, local, state
 
 
@@ -353,15 +365,15 @@ def analyze_type(pdf, root, spectra, manifest, t, entries, pdf_hash, manifest_ha
         if overwrite or changed:
             first = 6
         elif state['completed_step'] >= 9 and state.get('status') == 'COMPLETED':
-            require((work / RESULT_NAME).is_file(), f'{t} 已完成但结果文件缺失')
+            require((work / RESULT_NAME).is_file(), f'{t} is complete, but the result file is missing.')
             if t == 'PXRD' and not cards_current(work, adapter):
                 from Step_9_Spectrum_card_generation import run_stage9
-                print('[STEP 9][REFRESH] PXRD 旧版或缺失卡片，仅重新渲染 HTML，不调用大模型')
+                print('[STEP 9][REFRESH] PXRD cards are outdated or missing; rendering HTML only, without an LLM call.')
                 result9 = run_stage9(work, source_pdf=pdf.name, adapter=adapter)
-                require(cards_current(work, adapter), 'PXRD 专用卡片生成后校验失败')
+                require(cards_current(work, adapter), 'Validation failed after rendering the specialized PXRD cards.')
                 state['steps']['9'] = result9
                 write_json(marker, state)
-            print(f'[SKIP] {t} 已完成深度分析')
+            print(f'[SKIP] {t} has already completed deep analysis.')
             return {'status': 'SKIPPED_COMPLETED', 'total': len(entries), 'tokens': 0,
                     'result': str(work / RESULT_NAME)}
         else:
@@ -369,15 +381,15 @@ def analyze_type(pdf, root, spectra, manifest, t, entries, pdf_hash, manifest_ha
     else:
         first = start_step
     if changed:
-        require(first == 6, '模型或适配器配置已改变，请从 Step 6 重新分析该类型')
-    require(state['completed_step'] >= first - 1, f'{t} 前置分析步骤未完成')
+        require(first == 6, 'The model or adapter configuration changed. Reanalyze this type from Step 6.')
+    require(state['completed_step'] >= first - 1, f'{t} prerequisite analysis steps are incomplete.')
     if metrics is not None:
         metrics['first_analysis_step'] = first
     state['completed_step'] = first - 1
     state['steps'] = {k: v for k, v in state['steps'].items() if int(k) < first}
     for field in ('failed_step', 'error_type', 'error'):
         state.pop(field, None)
-    # 新工作区/模型变化/明确重跑时，不复用复制来的旧化学分析缓存。
+    # Do not reuse copied chemical-analysis caches for a new workspace, model change, or explicit rerun.
     refresh = bool(overwrite or adapter_changed or
                    (state.get('force_refresh', False) and state.get('adapter_version') is not None))
     # Model/input changes are already in cache keys; interrupted MS calls may reuse validated caches.
@@ -414,7 +426,7 @@ def analyze_type(pdf, root, spectra, manifest, t, entries, pdf_hash, manifest_ha
         write_json(marker, state)
 
     try:
-        print(f'[ANALYSIS] {t} | {len(entries)} 张 | Step {first}-9')
+        print(f'[ANALYSIS] {t} | {len(entries)} spectra | Step {first}-9')
         if first <= 6:
             current = 6
             from Step_6_Spectrum_merged_extraction import run_stage6
@@ -433,7 +445,7 @@ def analyze_type(pdf, root, spectra, manifest, t, entries, pdf_hash, manifest_ha
             from Step_8_Chemical_entity_and_ligand_restoration import run_stage8
             processed = run_stage8(local, evidence, streams, get_llm(), refresh, allow_inferred, adapter=adapter)
             records = [{'source': row, **read_json(folder / FINAL)} for row, folder in iter_spectra(local)]
-            require(len(records) == len(entries), '最终谱图结果数量不一致')
+            require(len(records) == len(entries), 'The final spectrum result count is inconsistent.')
             write_json(work / RESULT_NAME, {'schema_version': VERSION, 'source_pdf': pdf.name,
                        'counts': read_json(local / MANIFEST)['counts'],
                        'chemical_entities': read_json(local / 'chemical_resolution.json'),
@@ -452,7 +464,13 @@ def analyze_type(pdf, root, spectra, manifest, t, entries, pdf_hash, manifest_ha
     except (Exception, KeyboardInterrupt) as exc:
         state.update(status='FAILED', failed_step=current, error_type=type(exc).__name__, error=str(exc))
         save_usage()
-        write_json(marker, state)
+        try:
+            write_json(marker, state)
+        except Exception as marker_error:
+            message = f'Could not record failed analysis state: {marker_error}'
+            print(f'[STATE_WRITE_FAILED] {message}', flush=True)
+            if hasattr(exc, 'add_note'):
+                exc.add_note(message)
         raise
 
 
@@ -467,15 +485,15 @@ def run_single_paper(pdf_path, output_root=None, *, layout_model=None,
                      _metrics=None, max_tokens=ANALYSIS_MAX_TOKENS, timeout=ANALYSIS_TIMEOUT):
     metrics = _metrics if _metrics is not None else {}
     metrics.setdefault("type_metrics", {})
-    require(type(start_step) is int and 0 <= start_step <= 9, 'start_step 必须为 0..9')
+    require(type(start_step) is int and 0 <= start_step <= 9, 'start_step must be in the range 0..9')
     selected = select_types(target_types)
     for typ in selected:
         get_adapter(typ)  # Fail before expensive processing if task adaptation is missing.
     pdf = Path(pdf_path).expanduser().resolve()
-    require(pdf.is_file() and pdf.suffix.lower() == '.pdf', f'PDF 不存在：{pdf}')
+    require(pdf.is_file() and pdf.suffix.lower() == '.pdf', f'PDF does not exist: {pdf}')
     root = Path(output_root).expanduser().resolve() if output_root else pdf.parent / (pdf.stem + '_SpecExtra13')
-    require(root != pdf and root not in pdf.parents, '输出目录不得为 PDF 或其上级目录')
-    require(root not in (Path.cwd().resolve(), Path(__file__).resolve().parent), '不能使用代码目录作为输出目录')
+    require(root != pdf and root not in pdf.parents, 'The output directory must not be the PDF or any of its parent directories.')
+    require(root not in (Path.cwd().resolve(), Path(__file__).resolve().parent), 'The code directory cannot be used as the output directory.')
     spectra = root / ROOT_NAME
     pdf_hash = digest(pdf.read_bytes())
     pre_state, ran = preprocess(pdf, root, pdf_hash, start_step=start_step,
@@ -496,7 +514,7 @@ def run_single_paper(pdf_path, output_root=None, *, layout_model=None,
         detail = {**token_usage([]), "status": "NOT_STARTED", "total": len(groups[t]), "analysis_seconds": 0.0}
         metrics["type_metrics"][t] = detail
         if not groups[t]:
-            print(f'[NO_SELECTED_SPECTRA] {t}：0 张；其他谱图继续保留')
+            print(f'[NO_SELECTED_SPECTRA] {t}: 0 spectra; all other spectra are retained.')
             results[t] = {'status': 'NO_SELECTED_SPECTRA', 'total': 0, 'tokens': 0}
             detail['status'] = 'NO_SELECTED_SPECTRA'
             continue
@@ -520,7 +538,7 @@ def run_single_paper(pdf_path, output_root=None, *, layout_model=None,
         finally:
             detail['analysis_seconds'] = (0.0 if detail['status'] == 'SKIPPED_COMPLETED'
                                           else time.monotonic() - phase_t0)
-    # 独立索引：记录此前完成的类型，但不混合不同类型的 chemical_entities。
+    # Independent index: record previously completed types without mixing chemical_entities across types.
     index = {}
     for t in TYPES:
         work = root / ANALYSIS_DIR / type_dir_name(t)
@@ -543,7 +561,7 @@ def run_single_paper(pdf_path, output_root=None, *, layout_model=None,
                'total_spectra': manifest['total'], 'selected_spectra': sum(len(groups[t]) for t in selected),
                'counts': manifest['counts'], 'selected_results': results,
                'metrics': metrics}
-    print(f'[FINISHED] {status} | {pdf.name} | 全部 {summary["total_spectra"]} 张，所选 {summary["selected_spectra"]} 张')
+    print(f'[FINISHED] {status} | {pdf.name} | Total {summary["total_spectra"]} spectra, selected {summary["selected_spectra"]} spectra')
     return summary
 
 
@@ -573,7 +591,7 @@ def token_usage(calls):
 def validate_prices(input_price, output_price):
     for price in (input_price, output_price):
         require(price is None or (math.isfinite(price) and price >= 0),
-                'Token 单价必须为非负有限数字或 None')
+                'Token unit price must be a finite nonnegative number or None.')
 
 
 def estimate_cost(row, input_price, output_price):
@@ -649,9 +667,8 @@ def safe_div(n, d):
 
 
 def atomic_json(path, data):
-    temporary = path.with_name(path.name + '.tmp')
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
-    temporary.replace(path)
+    # Batch report publication uses the same Windows-safe JSON writer.
+    write_json(path, data)
 
 
 def batch_totals(stats, input_price, output_price):
@@ -715,10 +732,10 @@ def time_text(value):
 def print_timing(summary, selected=TARGET_SPECTRUM_TYPES):
     for typ in select_types(selected):
         key = type_dir_name(typ).lower()
-        print(f'  {typ} 计入平均值: {summary[f"{key}_timing_spectra"]} 张 | '
-              f'分类后平均: {time_text(summary[f"avg_post_classification_seconds_per_{key}"])}/{typ} | '
-              f'LLM平均: {time_text(summary[f"avg_type_llm_seconds_per_{key}"])}/{typ} | '
-              f'Step 6-9平均: {time_text(summary[f"avg_analysis_seconds_per_{key}"])}/{typ}')
+        print(f'  {typ} included in averages: {summary[f"{key}_timing_spectra"]} spectra | '
+              f'Post-classification average: {time_text(summary[f"avg_post_classification_seconds_per_{key}"])}/{typ} | '
+              f'LLM average: {time_text(summary[f"avg_type_llm_seconds_per_{key}"])}/{typ} | '
+              f'Steps 6–9 average: {time_text(summary[f"avg_analysis_seconds_per_{key}"])}/{typ}')
 
 
 def run_batch(pdf_dir, output_root=None, *, recursive=False,
@@ -729,11 +746,11 @@ def run_batch(pdf_dir, output_root=None, *, recursive=False,
     for typ in selected:
         get_adapter(typ)
     base = Path(pdf_dir).expanduser().resolve()
-    require(base.is_dir(), f'文献目录不存在：{base}')
+    require(base.is_dir(), f'Document directory does not exist: {base}')
     target = Path(output_root).expanduser().resolve() if output_root else None
     files = base.rglob('*') if recursive else base.iterdir()
     pdfs = sorted(p for p in files if p.is_file() and p.suffix.lower() == '.pdf')
-    require(bool(pdfs), '没有找到 PDF 文件')
+    require(bool(pdfs), 'No PDF files found.')
     run_id = datetime.now().strftime('%Y%m%d_%H%M%S') + '_' + uuid4().hex[:8]
     report_dir = (target or base) / '_BATCH_RUNS' / run_id
     report_dir.mkdir(parents=True, exist_ok=False)
@@ -784,7 +801,7 @@ def run_batch(pdf_dir, output_root=None, *, recursive=False,
             result['statistics'] = row
             rows.append(result)
             stats.append(row)
-            # 每篇结束即写入 CSV；不依赖整批正常结束。
+            # Write CSV after each paper without waiting for the entire batch to finish.
             with csv_path.open('a', encoding='utf-8-sig', newline='') as f:
                 writer = csv.DictWriter(f, fieldnames=list(row))
                 if len(stats) == 1:
@@ -792,11 +809,11 @@ def run_batch(pdf_dir, output_root=None, *, recursive=False,
                 writer.writerow(row)
             summary = checkpoint()
             cost = summary['estimated_cost_cny']
-            cost_text = '未确定' if cost is None else f'{cost:.6f} 元（估算）'
-            print(f'[BATCH {i}/{len(pdfs)}] {row["status"]} | 分类后 {row["post_classification_seconds"]:.3f}s | '
+            cost_text = 'Not determined' if cost is None else f'{cost:.6f} CNY (estimated)'
+            print(f'[BATCH {i}/{len(pdfs)}] {row["status"]} | Post-classification {row["post_classification_seconds"]:.3f}s | '
                   f'LLM {time_text(row["llm_seconds"] if not row["calls_missing_timing"] else None)} | '
-                  f'本篇新增目标谱图 {row["completed_spectra"]} 张 | '
-                  f'Tokens {summary["total_tokens"]} | 累计 API 费用 {cost_text}')
+                  f'New target spectra for this paper: {row["completed_spectra"]} spectra | '
+                  f'Tokens {summary["total_tokens"]} | Cumulative API cost {cost_text}')
             print_timing(summary, selected)
             if interrupted:
                 status = 'INTERRUPTED'
@@ -810,24 +827,25 @@ def run_batch(pdf_dir, output_root=None, *, recursive=False,
         raise
     finally:
         summary = checkpoint()
-        # 最新批次索引；历史报告始终保留在各自的 run_id 目录。
+        # Latest batch index; preserve historical reports in their respective run_id directories.
         atomic_json((target or base) / '_BATCH_SELECTIVE_SUMMARY.json', read_json(report))
         print(f'\n[BATCH {status}] {report}')
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         print_timing(summary, selected)
         for typ in selected:
             key = type_dir_name(typ).lower()
-            print(f'  {typ} 本轮完整 Step 4-9: {summary[f"{key}_full_steps_spectra"]} 张 | '
-                  f'分类后平均 {time_text(summary[f"avg_full_steps_post_classification_seconds_per_{key}"])}/{typ} | '
-                  f'LLM平均 {time_text(summary[f"avg_full_steps_llm_seconds_per_{key}"])}/{typ}')
+            print(f'  {typ} complete Steps 4–9 in this run: {summary[f"{key}_full_steps_spectra"]} spectra | '
+                  f'Post-classification average {time_text(summary[f"avg_full_steps_post_classification_seconds_per_{key}"])}/{typ} | '
+                  f'LLM average {time_text(summary[f"avg_full_steps_llm_seconds_per_{key}"])}/{typ}')
         print(f'[CSV] {csv_path}')
     return rows
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--pdf', default=PDF_PATH)
-    p.add_argument('--pdf-dir', default=PDF_DIR)
+    source = p.add_mutually_exclusive_group()
+    source.add_argument('--pdf', default=None, help='Single input PDF')
+    source.add_argument('--pdf-dir', default=None, help='Directory containing PDFs')
     p.add_argument('--output', default=OUTPUT_ROOT)
     p.add_argument('--recursive', action='store_true', default=RECURSIVE)
     p.add_argument('--target-types', nargs='+', default=TARGET_SPECTRUM_TYPES)
@@ -849,8 +867,10 @@ def main():
     p.add_argument('--input-price', type=float, default=INPUT_PRICE_CNY_PER_MTOK, help='CNY per million input tokens')
     p.add_argument('--output-price', type=float, default=OUTPUT_PRICE_CNY_PER_MTOK, help='CNY per million output tokens')
     a = p.parse_args()
+    if a.pdf is None and a.pdf_dir is None:
+        a.pdf, a.pdf_dir = PDF_PATH, PDF_DIR
     if bool(a.pdf) == bool(a.pdf_dir):
-        p.error("Specify exactly one of --pdf or --pdf-dir (or the corresponding .env setting).")
+        p.error("Specify exactly one of --pdf or --pdf-dir (or set the corresponding environment variable).")
     kwargs = dict(layout_model=a.layout_model, classifier_model=a.classifier_model,
                   segmentation_model=a.segmentation_model, dashscope_api_key=a.dashscope_api_key,
                   dashscope_base_url=a.dashscope_base_url, metachat_api_key=a.metachat_api_key,

@@ -4,11 +4,11 @@ Place beside the existing Step_1, Step_2, Step_3 and specextra_common modules.
 No PDF annotation, no Step 4-9. Step 3 uses Alibaba Cloud Model Studio.
 """
 from pathlib import Path, PurePosixPath
-import os
-from release_config import PROJECT_ROOT
 from collections import Counter, defaultdict
 from datetime import datetime
 import argparse
+import os
+from specextra_config import project_path
 import csv
 import json
 import re
@@ -18,19 +18,19 @@ from uuid import uuid4
 from urllib.parse import urlsplit
 
 # ======================= USER CONFIG =======================
-PDF_DIR = os.getenv("SPECEXTRA_PDF_DIR", "")
-OUTPUT_ROOT = os.getenv("SPECEXTRA_OUTPUT_ROOT", str(PROJECT_ROOT / "outputs"))
+PDF_DIR = project_path("SPECEXTRA_EVAL_PDF_DIR", project_path("SPECEXTRA_PDF_DIR"))
+OUTPUT_ROOT = project_path("SPECEXTRA_EVAL_OUTPUT", "outputs/classification_eval")
 PAPER_LIMIT = 10
 RECURSIVE = False
-LAYOUT_MODEL_PATH = os.getenv("SPECEXTRA_LAYOUT_MODEL", "")
-FIGURE_CLASSIFIER_MODEL_PATH = os.getenv("SPECEXTRA_CLASSIFIER_MODEL", str(PROJECT_ROOT / "models" / "class.pt"))
-SPECTRA_SEGMENTATION_MODEL_PATH = os.getenv("SPECEXTRA_SEGMENTATION_MODEL", str(PROJECT_ROOT / "models" / "spectra_segmentation_best.pt"))
+LAYOUT_MODEL_PATH = project_path("SPECEXTRA_LAYOUT_MODEL")
+FIGURE_CLASSIFIER_MODEL_PATH = project_path("SPECEXTRA_CLASSIFIER_MODEL", "models/class.pt")
+SPECTRA_SEGMENTATION_MODEL_PATH = project_path("SPECEXTRA_SEGMENTATION_MODEL", "models/spectra_segmentation_best.pt")
 # 阿里云百炼 API Key；可直接填写。不要使用原来的 Ollama 或 MetaChat 密钥。
 DASHSCOPE_API_KEY = os.getenv("DASHSCOPE_API_KEY", "")
 # 北京旧版兼容地址；如果控制台提供业务空间专属地址，替换成该地址。
-DASHSCOPE_BASE_URL = os.getenv("DASHSCOPE_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
-CLASSIFICATION_MODEL = os.getenv("SPECEXTRA_CLASSIFICATION_MODEL", "qwen3.8-flash")
-DEVICE = os.getenv("SPECEXTRA_DEVICE", "0")
+DASHSCOPE_BASE_URL = os.getenv('DASHSCOPE_BASE_URL', 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+CLASSIFICATION_MODEL = os.getenv('SPECEXTRA_CLASSIFICATION_MODEL', 'qwen3.8-flash')
+DEVICE = os.getenv('SPECEXTRA_DEVICE', '0')
 KEEP_WORK = False  # True: 保留Step1-3中间结果；失败文献始终保留
 # ===========================================================
 
@@ -363,7 +363,7 @@ def main():
     p.add_argument('--device', default=DEVICE)
     a = p.parse_args()
     if not a.pdf_dir:
-        p.error("Specify --pdf-dir or SPECEXTRA_PDF_DIR in .env.")
+        p.error("Specify --pdf-dir or set SPECEXTRA_EVAL_PDF_DIR.")
     # 启动前检查配置，不发送额外付费请求。
     try:
         a.dashscope_base_url = validate_bailian(a.dashscope_api_key, a.dashscope_base_url, a.classification_model)

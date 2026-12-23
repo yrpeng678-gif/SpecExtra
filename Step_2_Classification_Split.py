@@ -39,8 +39,7 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
-import os
-from release_config import PROJECT_ROOT
+from specextra_config import project_path
 from typing import Any
 
 import numpy as np
@@ -54,15 +53,11 @@ from ultralytics import YOLO
 # ==============================================================================
 
 # Stage-1 output root. Change this when running directly.
-INPUT_ROOT = Path(os.getenv("SPECEXTRA_STAGE_INPUT", str(PROJECT_ROOT / "outputs")))
+INPUT_ROOT = Path(project_path("SPECEXTRA_STAGE_INPUT", "outputs/stage1_output"))
 
 # Existing SpecExtra models.
-FIGURE_CLASSIFIER_MODEL_PATH = Path(
-    os.getenv("SPECEXTRA_CLASSIFIER_MODEL", str(PROJECT_ROOT / "models" / "class.pt"))
-)
-SPECTRA_SEGMENTATION_MODEL_PATH = Path(
-    os.getenv("SPECEXTRA_SEGMENTATION_MODEL", str(PROJECT_ROOT / "models" / "spectra_segmentation_best.pt"))
-)
+FIGURE_CLASSIFIER_MODEL_PATH = Path(project_path("SPECEXTRA_CLASSIFIER_MODEL", "models/class.pt"))
+SPECTRA_SEGMENTATION_MODEL_PATH = Path(project_path("SPECEXTRA_SEGMENTATION_MODEL", "models/spectra_segmentation_best.pt"))
 
 # Stage-1 figure filename inside every child folder.
 FIGURE_IMAGE_NAME = "figure.png"

@@ -1,10 +1,11 @@
 """Shared contracts, strict JSON validation and MetaChat API client."""
 from __future__ import annotations
 import base64, hashlib, json, os, re, time, unicodedata
+from collections import Counter
 from pathlib import Path
-from release_config import PROJECT_ROOT
 from typing import Any
 from urllib.parse import urlsplit
+from specextra_config import PROJECT_ROOT
 from jsonschema import Draft202012Validator
 
 TYPES = ('MS','UV_VIS','TRANSIENT_ABSORPTION','NMR','PL','XPS','CD','PXRD','IR','LIFETIME_DECAY','EPR','AES','RAMAN')
@@ -17,19 +18,72 @@ FINAL = 'restored_chemical_information.json'
 
 # Credentials are configured in the main script or supplied explicitly.
 API_KEY = os.getenv('METACHAT_API_KEY', '')
-BASE_URL = os.getenv("METACHAT_BASE_URL", "https://llm-api.mmchat.xyz/v1")
-MODEL = os.getenv("SPECEXTRA_CHEMICAL_MODEL", "gpt-4o")
+BASE_URL = os.getenv('METACHAT_BASE_URL', 'https://llm-api.mmchat.xyz/v1')
+MODEL = os.getenv('SPECEXTRA_ANALYSIS_MODEL', 'gpt-4o')
 
 
 def read_json(path):
     return json.loads(Path(path).read_text(encoding='utf-8-sig'))
 
 
+def _replace_json_with_retry(tmp, path, timeout=8.0):
+    """Publish a complete JSON file, retrying transient Windows sharing errors."""
+    deadline = time.monotonic() + timeout
+    delay = 0.05
+    while True:
+        try:
+            os.replace(tmp, path)
+            return
+        except OSError as exc:
+            # On Windows, a reader, indexer or security scanner may temporarily
+            # deny replacement of an otherwise writable file.
+            retryable = (
+                getattr(exc, 'winerror', None) in (5, 32, 33)
+                or (os.name == 'nt' and isinstance(exc, PermissionError))
+            )
+            remaining = deadline - time.monotonic()
+            if not retryable or remaining <= 0:
+                if retryable and hasattr(exc, 'add_note'):
+                    exc.add_note(
+                        f'JSON replacement still blocked after {timeout:g} s: {path}. '
+                        'Close other SpecExtra instances and check file/folder access.'
+                    )
+                raise
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, 0.5)
+
+
 def write_json(path, obj):
-    path = Path(path); path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + '.tmp')
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
-    tmp.replace(path)
+    """Atomically write strict UTF-8 JSON, preserving the last valid file on error."""
+    import tempfile
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Serialize before touching disk; never replace valid JSON with invalid data.
+    payload = json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False)
+    tmp = None
+    try:
+        # Every writer gets its own short filename in the destination directory.
+        # This avoids shared .tmp collisions and keeps Windows paths short.
+        # Close the file before os.replace; Windows may reject open temp files.
+        with tempfile.NamedTemporaryFile(
+            mode='w', encoding='utf-8', dir=path.parent,
+            prefix='.j', suffix='.tmp', delete=False
+        ) as stream:
+            tmp = Path(stream.name)
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _replace_json_with_retry(tmp, path)
+    finally:
+        # Never unlink the destination. If replacement fails, preserve the
+        # previous valid marker and remove only this invocation's temp file.
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                # Cleanup failure must not mask the original exception.
+                pass
 
 
 def read_text(path):
@@ -412,7 +466,10 @@ class LLM:
         return status in (400, 422) and any(x in text for x in
             ('response_format', 'response format', 'json_object', 'json mode'))
 
-    def call(self, system, payload, schema, validator, image=None):
+    def call(self, system, payload, schema, validator, image=None, *, stop_on_validation_error=False):
+        # Generic adapters can recover malformed multi-object responses without
+        # repeating the same full batch. Transport errors still use normal retries.
+        retry_limit = self.retries
         prompt = json.dumps(payload, ensure_ascii=False)
         user = prompt if image is None else [
             {'type':'text','text':prompt},
@@ -420,7 +477,7 @@ class LLM:
                 base64.b64encode(Path(image).read_bytes()).decode()}}]
         last = None
         context = str(image) if image is not None else 'text-only'
-        for i in range(self.retries):
+        for i in range(retry_limit):
             t = time.monotonic()
             raw = None
             finish = None
@@ -439,7 +496,7 @@ class LLM:
                               max_tokens=self.max_tokens)
                 if self.json_mode:
                     kwargs['response_format'] = {'type':'json_object'}
-                print(f'[LLM][METACHAT] {self.model} | {context} | attempt {i+1}/{self.retries}', flush=True)
+                print(f'[LLM][METACHAT] {self.model} | {context} | attempt {i+1}/{retry_limit}', flush=True)
                 try:
                     record['http_requests'] += 1
                     rsp = self.client.chat.completions.create(**kwargs)
@@ -533,16 +590,20 @@ class LLM:
                 last = self._safe(f'{type(exc).__name__}: {exc}')
                 record['error'] = last
                 record['response_preview'] = self._safe(repr(raw))
-                print(f'[LLM][FAILED {i+1}/{self.retries}] model={self.model} image={context}', flush=True)
+                print(f'[LLM][FAILED {i+1}/{retry_limit}] model={self.model} image={context}', flush=True)
                 print(f'  finish_reason={finish!r}, content_type={type(raw).__name__}, '
                       f'content_length={record.get("content_length")}, error={last}', flush=True)
                 print('  response_preview='+record['response_preview'], flush=True)
-                if i+1 < self.retries:
+                if stop_on_validation_error and type(exc).__name__ in (
+                        'ResolutionValidationError','ValidationError','JSONDecodeError'):
+                    print('[LLM][VALIDATION] Returning to adapter for targeted recovery.',flush=True)
+                    break
+                if i+1 < retry_limit:
                     time.sleep(2*(i+1))
             finally:
                 record['seconds'] = round(time.monotonic()-t,3)
                 self.calls.append(record)
-        raise RuntimeError(f'LLM JSON request failed after {self.retries} attempts; '
+        raise RuntimeError(f'LLM JSON request failed after {i+1} attempts; '
                            f'model={self.model}; image={context}; last_error={last}. '
                            'See [LLM][FAILED] diagnostics and _PIPELINE_STATE.json.')
 
@@ -582,8 +643,16 @@ def batched(rows,n=8):
 
 
 def check_ids(data,rows,key):
+    expected=[r[key] for r in rows]
     ids=[r[key] for r in data['resolutions']]
-    require(len(ids)==len(set(ids)) and set(ids)=={r[key] for r in rows},'missing/duplicate/foreign IDs')
+    expected_set=set(expected)
+    require(len(expected)==len(expected_set), 'Duplicate requested IDs')
+    counts=Counter(ids)
+    missing=[x for x in expected if counts[x]==0]
+    duplicates=[x for x,n in counts.items() if n>1]
+    foreign=[x for x in counts if x not in expected_set]
+    require(not (missing or duplicates or foreign),
+            f'missing/duplicate/foreign IDs: missing={missing}; duplicate={duplicates}; foreign={foreign}; expected={expected}')
 
 
 def check_quotes(result,entity):

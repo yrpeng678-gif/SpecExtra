@@ -1,129 +1,217 @@
 # SpecExtra
 
-**Streamlining Multimodal Chemical Data Extraction from Scientific Literature**
+**SpecExtra: Streamlining Multimodal Chemical Data Extraction from Scientific Literature**
 
-SpecExtra is a Python framework for extracting spectral images and their associated textual context from scientific literature and resolving chemical information into structured, traceable records. This repository is a cleaned source snapshot prepared from the supplied December 10 development archive. It is not yet the complete implementation of every stage described in the manuscript.
+SpecExtra is a Python-based workflow for multimodal chemical data extraction from scientific literature. It integrates PDF layout analysis, figure classification, spectrum segmentation, large language model (LLM)-assisted spectrum classification, and chemical information extraction to generate structured data records and interactive spectrum cards.
 
-## Workflow
+The software supports both single-paper and batch processing, with command-line and graphical user interfaces.
 
-```mermaid
-flowchart LR
-    A[PDF literature] --> B[Figure and caption extraction]
-    B --> C[Subfigure segmentation]
-    C --> D[Spectrum classification]
-    D --> E[Text retrieval and spectrum entries]
-    E --> F[Visual and local chemical parsing]
-    F --> G[Evidence retrieval and chemical restoration]
-    G --> H[JSON records and HTML cards]
+## Supported spectrum types
+
+SpecExtra provides adapters for 13 spectrum types:
+
+| Identifier | Spectrum type |
+|---|---|
+| `MS` | Mass spectrometry |
+| `UV_VIS` | Ultraviolet–visible spectroscopy |
+| `TRANSIENT_ABSORPTION` | Transient absorption spectroscopy |
+| `NMR` | Nuclear magnetic resonance spectroscopy |
+| `PL` | Photoluminescence spectroscopy |
+| `XPS` | X-ray photoelectron spectroscopy |
+| `CD` | Circular dichroism spectroscopy |
+| `PXRD` | Powder X-ray diffraction |
+| `IR` | Infrared spectroscopy |
+| `LIFETIME_DECAY` | Lifetime and decay measurements |
+| `EPR` | Electron paramagnetic resonance spectroscopy |
+| `AES` | Auger electron spectroscopy |
+| `RAMAN` | Raman spectroscopy |
+
+MS and PXRD use dedicated adapters; the remaining spectrum types use the shared spectroscopy adapter with type-specific configurations.
+
+## Repository structure
+
+```text
+SpecExtra/
+├── SpecExtra_framework.py              # Main workflow
+├── SpecExtra_GUI.py                    # Graphical user interface
+├── Step_1_*.py ... Step_9_*.py          # Data extraction pipeline
+├── spectrum_adapters.py                # Spectrum adapter registry
+├── spectroscopy_adapter_core.py        # Shared adapter implementation
+├── MS.py, PXRD.py, ...                  # Spectrum-specific adapters
+├── specextra_common.py                  # Shared functions and data schemas
+├── specextra_config.py                  # Local configuration
+├── spectrum_viewer.py                   # Spectrum and stage viewer
+├── result_visualizer.py                 # Result visualization
+├── SpecExtra_test10.py                  # Classification export utility
+├── check_project.py, test_*.py          # Software validation
+├── requirements.txt
+├── requirements-gui.txt
+├── .env.example
+├── .gitignore
+├── models/                              # Model checkpoints
+├── prompts/                             # Prompt implementation index
+├── logs/                                # LLM interaction documentation
+└── docs/                                # Additional documentation
 ```
-
-The shared preprocessing workflow recognizes 13 spectral categories. The supplied deep-analysis adapters support **MS and PXRD**. Spectral digitization (IVE) and theoretical isotope-pattern calculation (CMS), including quantitative validation, are **not included** in this source snapshot. See the manuscript for the intended full workflow and `docs/` for historical implementation notes.
 
 ## Installation
 
-Python 3.11 is recommended (the original archive contains CPython 3.11 caches). A CUDA-capable GPU is recommended for vision-model inference. CPU execution may be slower. Install the PyTorch build appropriate for your system following [PyTorch's installation instructions](https://pytorch.org/get-started/locally/), then install the remaining dependencies:
+A separate Python environment is recommended. The source code has been syntax-checked with Python 3.12; the dependency list is based on the implementation's imports rather than a fully pinned research environment.
+
+Create a virtual environment:
 
 ```bash
 python -m venv .venv
 ```
 
-Activate the environment on Windows PowerShell:
+Activate the virtual environment:
+
+**Windows PowerShell**
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
 ```
 
-On macOS/Linux:
+**Linux/macOS**
 
 ```bash
 source .venv/bin/activate
+```
+
+Install the core dependencies from the repository root:
+
+```bash
 python -m pip install -r requirements.txt
 ```
 
-The dependency list is derived from the source imports; exact versions from the authors' original research environment were not supplied. Full model inference with these dependencies has not been tested in the release-preparation environment. Record the validated dependency versions before publishing a reproducible research release.
+To use the desktop interface, install the GUI dependencies:
+
+```bash
+python -m pip install -r requirements-gui.txt
+```
+
+For GPU inference, install a PyTorch distribution compatible with the operating system, GPU and CUDA driver. Use compatible versions of PyTorch, Ultralytics and DocLayout-YOLO.
+
+## Model checkpoints
+
+SpecExtra uses three model checkpoints for PDF layout analysis, figure classification and spectrum segmentation.
+
+| Model | Expected checkpoint path |
+|---|---|
+| PDF layout detection | `models/doclayout_yolo_docstructbench_imgsz1024.pt` |
+| Figure classification | `models/class.pt` |
+| Spectrum segmentation | `models/spectra_segmentation_best.pt` |
+
+The layout detector is based on the [DocLayout-YOLO DocStructBench checkpoint](https://huggingface.co/juliozhao/DocLayout-YOLO-DocStructBench). Ensure that the three checkpoints are available at the indicated paths before running SpecExtra, or configure alternative paths as needed.
+
+If the layout-model path is left empty, Step 1 can attempt to download the layout checkpoint from Hugging Face when network access is available.
+
+See [models/README.md](models/README.md) for further details.
 
 ## Configuration
 
-1. Copy `.env.example` to `.env` (`Copy-Item .env.example .env` in PowerShell, or `cp .env.example .env` on macOS/Linux).
-2. Fill in your own `DASHSCOPE_API_KEY` and `METACHAT_API_KEY`. Existing process environment variables take precedence over `.env`. Do not share credentials or commit `.env`.
-3. Add `class.pt` and `spectra_segmentation_best.pt` to `models/`, or set their paths. These two custom checkpoints were not in the supplied archive. The upstream layout model can be downloaded automatically; see [model instructions](models/README.md).
-4. Use the original model identifiers (`qwen3.8-flash` for classification and `gpt-4o` for chemical parsing) or set a compatible authorized model. Endpoint and model availability depend on your provider and account. Step 3 uses the Alibaba Cloud OpenAI-compatible API; chemical parsing defaults to the MetaChat endpoint from the supplied implementation. Documents/images and text are sent to configured external providers; review privacy and usage permissions before processing sensitive or copyrighted material.
+Copy `.env.example` to `.env` in the repository root, and configure the model paths and your own LLM API credentials.
 
-## Quick start
+```dotenv
+DASHSCOPE_API_KEY=
+METACHAT_API_KEY=
 
-Run commands from the repository root. Use `--pdf` for a single file, or `--pdf-dir` for a folder. If providing paths in `.env`, configure exactly one input setting and do not also set the other input type on the command line.
+SPECEXTRA_CLASSIFICATION_MODEL=qwen3.8-flash
+SPECEXTRA_ANALYSIS_MODEL=gpt-4o
 
-**Single MS article**
+SPECEXTRA_LAYOUT_MODEL=models/doclayout_yolo_docstructbench_imgsz1024.pt
+SPECEXTRA_CLASSIFIER_MODEL=models/class.pt
+SPECEXTRA_SEGMENTATION_MODEL=models/spectra_segmentation_best.pt
 
-```bash
-python SpecExtra_framework.py --pdf "papers/example.pdf" --output "outputs/example-ms" --target-types MS
+SPECEXTRA_DEVICE=0
+SPECEXTRA_OUTPUT_ROOT=outputs
 ```
 
-**Batch PXRD extraction**
+The existing configuration uses DashScope for spectrum-type classification and an OpenAI-compatible MetaChat endpoint for visual and chemical information extraction. The configured model identifiers and API endpoints can be changed in `.env` or through the command-line options. Verify model availability and endpoint authorization before running the workflow.
+
+Set `SPECEXTRA_DEVICE=0` for the first GPU or `SPECEXTRA_DEVICE=cpu` for CPU inference.
+
+Never commit personal API credentials or the local `.env` file. Review the selected API provider's data-handling policies when processing research literature. API usage may incur charges.
+
+## Usage
+
+Run the following commands from the repository root.
+
+### Single-paper processing
 
 ```bash
-python SpecExtra_framework.py --pdf-dir "papers" --output "outputs/pxrd" --target-types PXRD
+python SpecExtra_framework.py --pdf "path/to/paper.pdf" --output "outputs/single" --target-types MS PXRD
 ```
 
-**Both supported adapters**
+### Batch processing
 
 ```bash
-python SpecExtra_framework.py --pdf-dir "papers" --output "outputs/mixed" --target-types MS PXRD
+python SpecExtra_framework.py --pdf-dir "path/to/papers" --output "outputs/batch" --target-types MS PXRD --recursive
 ```
 
-**Only figure extraction, segmentation, and classification (10-paper benchmark utility)**
+Specify either an individual PDF or a folder of PDFs. The `--target-types` option selects the spectrum types to process. The default CLI target type is `PXRD`.
+
+To display the available options:
 
 ```bash
-python SpecExtra_test10.py --pdf-dir "papers" --output "outputs/classification" --limit 10
+python SpecExtra_framework.py --help
 ```
 
-Use `python SpecExtra_framework.py --help` for additional options and `--device cpu` for Step 2 CPU inference. Stage I recognizes all 13 categories; `--target-types` selects the deep-analysis adapters, not the shared classification categories. Do not select `ALL` for deep analysis: adapters for the other 11 categories are not implemented. The original default deep-analysis target remains PXRD.
-
-The framework retains its original cache and resume logic (`--start-step 0`). Use `--overwrite` to rerun selected chemical-analysis workspaces; it does not reset shared preprocessing. Use a new output directory when changing model weights or comparing different runs to avoid reusing incompatible historical outputs.
-
-## Source layout
-
-| File | Purpose |
-| --- | --- |
-| `SpecExtra_framework.py` | Main single-paper and batch entry point; orchestration and statistics |
-| `Step_1_*.py` to `Step_5_*.py` | Figure/caption extraction, splitting, classification, context retrieval, spectrum materialization |
-| `Step_6_*.py` to `Step_8_*.py` | Visual transcription, evidence retrieval, chemical identity/ligand restoration |
-| `Step_9_*.py` | JSON-linked HTML spectrum cards |
-| `MS.py`, `PXRD.py` | Spectrum-specific rules, schemas and prompts |
-| `specextra_common.py`, `spectrum_adapters.py` | Shared contracts, API wrapper, adapter registry |
-| `SpecExtra_test10.py` | Front-end classification benchmark utility |
-| `Refresh_PXRD_cards.py` | Regenerate existing PXRD HTML cards without API calls |
-| `test_*_offline.py`, `test_offline.py` | Offline regression tests with synthetic fixtures and mocked model calls |
-
-Keep the Python files together at the repository root so the original module imports continue to work. The legacy `SpecExtra_single_paper.py` and `SpecExtra_batch_statistics.py` launch the same main framework.
-
-## Outputs
-
-The pipeline writes extracted spectra and their captions, related body text, visual and chemical JSON records, HTML cards and per-paper/batch statistics. The shared spectrum library is `Spectra/`; selected deep-analysis workspaces are stored under `_TYPE_ANALYSIS/` in each paper's output directory. See `docs/original-release-notes.md` for detailed schemas and compatibility filenames.
-
-The original timing metric records post-classification Steps 4–9, and token/cost estimates cover MetaChat Steps 6–8, excluding Step 3 Alibaba Cloud charges. These are not necessarily full end-to-end wall time or total API cost. Set the actual account prices with the optional pricing arguments; missing prices are not estimated.
-
-## Offline tests
+### Graphical user interface
 
 ```bash
-python -m pip install -r requirements-test.txt
-python -m unittest -v test_offline test_pxrd_offline test_qwen38_offline
+python SpecExtra_GUI.py
 ```
 
-The 14 existing regression tests pass in the preparation environment after a test-only update to the PXRD renderer fixture. They use synthetic data and mocked model responses and do not establish real-world scientific accuracy, model compatibility, or live API availability. The GitHub Actions workflow runs the same offline suite after push; it does not use API secrets or GPU weights.
+Select an input PDF or folder, configure the required model paths and API credentials, and launch the workflow. The GUI includes tools for inspecting processing stages and extracted spectrum information.
 
-## Citation and availability
+The GUI uses an application-data directory for its working files. To override this location, set the `SPECEXTRA_WORK_DIR` environment variable.
 
-Manuscript title: *SpecExtra: Streamlining Multimodal Chemical Data Extraction from Scientific Literature*.
+## Workflow
 
-A formal software citation, paper DOI, and links to the released benchmark data and model weights should be added after author approval. No public DOI, repository release, or open-source license has been assigned in this preparation step. Do not assume permission to redistribute third-party source material or checkpoints. The authors should select a license compatible with the underlying dependencies and institutional requirements before making the repository public.
+The SpecExtra pipeline consists of nine steps.
 
-## Limitations
+| Step | Module | Description |
+|---|---|---|
+| 1 | `Step_1_Figure_caption_extraction_and_matching.py` | Extract figures and captions from PDF documents |
+| 2 | `Step_2_Classification_Split.py` | Classify figures and segment individual spectra |
+| 3 | `Step_3_Qwen_spectrum_type_classification.py` | Identify spectrum types using an LLM |
+| 4 | `Step_4_Related_body_text_extraction.py` | Retrieve relevant text from the article |
+| 5 | `Step_5_Spectrum_materialization.py` | Prepare and organize individual spectra |
+| 6 | `Step_6_Spectrum_merged_extraction.py` | Extract spectral information |
+| 7 | `Step_7_Chemical_entity_evidence_retrieval.py` | Retrieve evidence for chemical entities |
+| 8 | `Step_8_Chemical_entity_and_ligand_restoration.py` | Restore chemical entities and ligand information |
+| 9 | `Step_9_Spectrum_card_generation.py` | Generate structured spectrum cards |
 
-- Only MS and PXRD deep-analysis adapters are included.
-- The IVE and CMS implementations and experimental digitization/validation datasets are absent.
-- Original literature PDFs, figures, actual research data and unpublished manuscripts are not included here.
-- Model output requires scientific review; an evidence-linked record is not automatically a verified chemical assignment.
+The workflow generates intermediate processing records, spectrum images, structured JSON data and HTML spectrum cards. Individual processing runs can be performed on user-supplied scientific PDFs.
 
-See `RELEASE_CHECKLIST.md` before public release.
+## Software validation
+
+Check the project interfaces and run the offline tests:
+
+```bash
+python check_project.py
+python -m unittest discover -p "test_*.py"
+```
+
+The offline tests use synthetic examples and mocked model interactions to validate software behavior. They do not constitute an experimental benchmark of extraction accuracy.
+
+## Prompts and data availability
+
+The LLM prompts and request-construction logic are embedded in the corresponding Python modules. See [prompts/README.md](prompts/README.md) for the prompt source index.
+
+See [logs/README.md](logs/README.md) for information on LLM interaction records and provenance.
+
+This software repository focuses on the SpecExtra implementation and model checkpoints. The complete research literature collection, manuscript-specific evaluation datasets and study result files are not included in this repository. Refer to the manuscript's Data Availability Statement for information on access to the supporting research data.
+
+## Citation
+
+If you use SpecExtra in your research, please cite:
+
+**SpecExtra: Streamlining Multimodal Chemical Data Extraction from Scientific Literature.**
+
+For citation information, see [CITATION.md](CITATION.md).
+
+## License
+
+See [LICENSE_NOTICE.md](LICENSE_NOTICE.md) for the current licensing status. Third-party checkpoints and dependencies may be subject to their own licenses.

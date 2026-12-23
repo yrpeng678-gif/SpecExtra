@@ -2,7 +2,7 @@
 from importlib import import_module
 from specextra_common import TYPES, require
 
-ADAPTERS = {'MS': 'MS', 'PXRD': 'PXRD'}
+ADAPTERS = {name: name for name in TYPES}
 
 
 def get_adapter(spectrum_type):

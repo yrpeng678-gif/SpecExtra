@@ -1,5 +1,0 @@
-# Lightweight dependencies for offline mocked regression tests.
-PyMuPDF
-jsonschema
-openai
-python-dotenv

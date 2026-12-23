@@ -741,9 +741,13 @@ def run_stage4(
 
 if __name__ == "__main__":
     import argparse
-    parser = argparse.ArgumentParser(description="Extract figure-related text from a PDF.")
-    parser.add_argument("--pdf", required=True)
-    parser.add_argument("--input", required=True)
+    from specextra_config import project_path
+
+    parser = argparse.ArgumentParser(description="Extract related body text (Step 4).")
+    parser.add_argument("--pdf", default=project_path("SPECEXTRA_PDF_PATH"))
+    parser.add_argument("--input", default=project_path("SPECEXTRA_STAGE_INPUT", "outputs/stage1_output"))
     parser.add_argument("--context-chars", type=int, default=500)
     args = parser.parse_args()
+    if not args.pdf:
+        parser.error("Specify --pdf or set SPECEXTRA_PDF_PATH.")
     run_stage4(pdf_path=args.pdf, input_root=args.input, context_chars=args.context_chars)

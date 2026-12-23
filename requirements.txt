@@ -1,13 +1,12 @@
-# Direct runtime dependencies, not a lockfile from the authors' environment.
-# Python 3.11 recommended; install PyTorch for your CPU/CUDA platform first.
-torch
+# Import-based dependency list, not the exact original study environment.
 numpy
-opencv-python
 Pillow
+opencv-python
 PyMuPDF
-huggingface-hub
-doclayout-yolo
+torch
 ultralytics
+doclayout-yolo
+huggingface-hub
 openai
 jsonschema
 python-dotenv

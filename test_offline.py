@@ -125,10 +125,6 @@ class TestPipeline(unittest.TestCase):
         stub=ModuleType('_TEST_ONLY_PXRD')
         stub.SPECTRUM_TYPE='PXRD'; stub.ADAPTER_VERSION='test-only'
         stub.EVIDENCE_GROUP='samples'; stub.EVIDENCE_ID_PREFIX='sample'; stub.VISION_PROMPT=None
-        # The production PXRD renderer now requires a versioned card_body hook.
-        from Step_9_Spectrum_card_generation import PXRD_CARD_MIN_VERSION
-        stub.CARD_RENDER_VERSION = PXRD_CARD_MIN_VERSION
-        stub.card_body = lambda data, folder, image_html, caption, related: image_html + '<div>TEST STUB ONLY</div>'
         stub.resolve_local=lambda folder, visual, caption, related, llm, overwrite=False: {**visual,'test_stub':True}
         stub.evidence_requests=lambda row,data: iter(())
         stub.retrieve_evidence=lambda streams,entity,normalized=None: []
@@ -139,6 +135,8 @@ class TestPipeline(unittest.TestCase):
             write_json(root/'chemical_resolution.json',{'test_stub':True})
             return len(entries)
         stub.restore_fulltext=restore; stub.chemical_html=lambda node: '<div>TEST STUB ONLY</div>'
+        stub.CARD_RENDER_VERSION='PXRD-card-2.2'
+        stub.card_body=lambda data, folder, image_html, caption, related: image_html + '<div>TEST STUB ONLY</div>'
         class MainMock(MockLLM):
             make_signature=staticmethod(framework.LLM.make_signature)
             instances=[]
@@ -175,8 +173,11 @@ class TestPipeline(unittest.TestCase):
     def test_unregistered_and_multi_type_statistics(self):
         self.assertEqual(get_adapter('MS').SPECTRUM_TYPE,'MS')
         self.assertEqual(get_adapter('PXRD').SPECTRUM_TYPE,'PXRD')
-        with self.assertRaisesRegex(ValueError,'UV_VIS'):
-            get_adapter('UV_VIS')
+        from specextra_common import TYPES
+        for typ in TYPES:
+            self.assertEqual(get_adapter(typ).SPECTRUM_TYPE,typ)
+        with self.assertRaises(ValueError):
+            get_adapter('UNKNOWN_TYPE')
         data={'total':2,'status':'COMPLETED','analysis_seconds':10,'llm_seconds':5,'api_calls':1,'input_tokens':100,'output_tokens':50,'calls_missing_usage':0,'calls_missing_timing':0,'first_analysis_step':6}
         metrics={'counts':{'MS':2,'PXRD':2},'type_metrics':{'MS':data,'PXRD':data},'post_classification_step_seconds':{'4':2,'5':1}}
         row=framework.paper_statistics({'pdf':'x','status':'COMPLETED'},metrics,1,2)

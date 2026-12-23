@@ -45,7 +45,7 @@ import os
 import re
 import time
 from pathlib import Path
-from release_config import PROJECT_ROOT
+from specextra_config import project_path
 from typing import Any
 
 from openai import OpenAI
@@ -55,9 +55,7 @@ from openai import OpenAI
 # 1. USER SETTINGS
 # ============================================================================== 
 
-INPUT_ROOT = Path(
-    os.getenv("SPECEXTRA_STAGE_INPUT", str(PROJECT_ROOT / "outputs"))
-)
+INPUT_ROOT = Path(project_path("SPECEXTRA_STAGE_INPUT", "outputs/stage1_output"))
 
 RESULTS_JSON_NAME = "results.json"
 FIGURE_IMAGE_NAME = "figure.png"
